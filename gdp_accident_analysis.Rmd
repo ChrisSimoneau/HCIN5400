@@ -43,7 +43,7 @@ missing_gdp
 ```
 
 ```{r plot-gdp-accident-rate}
-# Keep rows with a positive GDP and an available accident rate.
+# Keep economies with positive GDP and a valid accident rate.
 plot_data <- subset(
   combined,
   is.finite(mean_usd) & mean_usd > 0 & is.finite(Accidents_per_million)
@@ -54,11 +54,16 @@ plot(
   plot_data$mean_usd / 1e9,
   plot_data$Accidents_per_million,
   log = "x",
+  xaxt = "n",
   pch = 19,
   col = "steelblue",
   xlab = "Average GDP (current US$ billions, log scale)",
   ylab = "Accidents per million departures"
 )
+
+# Show the x-axis ticks as powers of ten.
+powers <- -1:4
+axis(1, at = 10^powers, labels = parse(text = paste0("10^", powers)))
 ```
 
 ```{r gdp-accident-correlation}

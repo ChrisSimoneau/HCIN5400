@@ -22,7 +22,6 @@ head(accidents[c("Country Code", "Accidents_per_million")])
 ```
 
 ```{r merge-data}
-# Join by country code and keep all economies in the accident data.
 combined <- merge(
   accidents,
   gdp[c("country_code", "mean_usd")],
@@ -31,10 +30,8 @@ combined <- merge(
   all.x = TRUE
 )
 
-# Check the first six rows of the merged data.
 head(combined[c("Country Code", "mean_usd", "Accidents_per_million")])
 
-# List economies without a usable GDP value.
 missing_gdp <- combined[
   is.na(combined$mean_usd),
   c("Country Code", "Country Name")
@@ -43,13 +40,12 @@ missing_gdp
 ```
 
 ```{r plot-gdp-accident-rate}
-# Keep economies with positive GDP and a valid accident rate.
+
 plot_data <- subset(
   combined,
   is.finite(mean_usd) & mean_usd > 0 & is.finite(Accidents_per_million)
 )
 
-# Plot one point per economy.
 plot(
   plot_data$mean_usd / 1e9,
   plot_data$Accidents_per_million,
@@ -61,13 +57,12 @@ plot(
   ylab = "Accidents per million departures"
 )
 
-# Show the x-axis ticks as powers of ten.
 powers <- -1:4
 axis(1, at = 10^powers, labels = parse(text = paste0("10^", powers)))
 ```
 
 ```{r gdp-accident-correlation}
-# Measure the rank correlation between GDP and the accident rate.
+
 rho <- cor(
   plot_data$mean_usd,
   plot_data$Accidents_per_million,
@@ -78,16 +73,7 @@ nrow(plot_data)
 round(rho, 3)
 ```
 
-## Results
-
-Across the 174 economies with usable data, average GDP and recorded
-aviation accidents per million departures had a weak positive rank
-correlation (Spearman's rho = 0.231). This describes an association
-across economies and does not establish a causal effect of GDP.
-
 ## Higher vs. lower GDP comparison
-
-I split the matched economies at the median of their 2002–2023 average GDP. Economies at or above the median are in the higher GDP group. For each group, I divided total accidents by total departures and multiplied by one million.
 
 ```{r compare-gdp-groups}
 cutoff <- median(plot_data$mean_usd)
@@ -101,11 +87,7 @@ totals$Accidents_per_million <- round(totals$Accidents / totals$Departures * 1e6
 knitr::kable(totals)
 ```
 
-The median average GDP was about US$41.9 billion. Each group had 87 economies. The lower GDP group had 2.528 recorded accidents per million departures and the higher GDP group had 0.347, a difference of 2.181 per million departures.
-
 ### Average GDP and aviation accidents for five countries
-
-Each row shows one country's average annual GDP, total recorded aviation accidents, and accident rate for 2002–2023.
 
 ```{r five-country-gdp}
 codes <- c("USA", "RUS", "IDN", "NPL", "CAN")

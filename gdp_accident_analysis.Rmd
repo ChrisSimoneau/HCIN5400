@@ -4,6 +4,9 @@ author: "Dongqi Mo"
 date: "2026-11-25"
 output: html_document
 ---
+
+I matched average GDP and aviation accident rates for 2002–2023 by country code.
+
 ```{r load-data}
 repo <- "https://raw.githubusercontent.com/ChrisSimoneau/HCIN5400/"
 gdp_table <- read.csv(paste0(
@@ -39,6 +42,9 @@ missing_gdp <- combined[
 missing_gdp
 ```
 
+
+Each dot represents one economy. The x-axis shows average GDP on a log scale, and the y-axis shows recorded accidents per million departures.
+
 ```{r plot-gdp-accident-rate}
 
 plot_data <- subset(
@@ -73,7 +79,12 @@ nrow(plot_data)
 round(rho, 3)
 ```
 
+Across 174 economies, average GDP and accident rates had a weak positive rank correlation (Spearman rho = 0.231).
+
 ## Higher vs. lower GDP comparison
+
+
+I split the economies at the median average GDP. For each group, I divided total recorded accidents by total departures and multiplied by one million.
 
 ```{r compare-gdp-groups}
 cutoff <- median(plot_data$mean_usd)
@@ -88,6 +99,9 @@ knitr::kable(totals)
 ```
 
 ### Average GDP and aviation accidents for five countries
+
+
+The table shows average annual GDP, recorded accident counts, and accident rates for the United States, Russia, Indonesia, Nepal, and Canada.
 
 ```{r five-country-gdp}
 codes <- c("USA", "RUS", "IDN", "NPL", "CAN")

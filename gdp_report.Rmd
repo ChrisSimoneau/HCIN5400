@@ -31,6 +31,8 @@ dir.create(output_dir, recursive = TRUE, showWarnings = FALSE)
 
 ```
 
+I used World Bank GDP data for 2002–2023. GDP is measured in current US dollars.
+
 ```{r download-data}
 url <- "https://api.worldbank.org/v2/en/indicator/NY.GDP.MKTP.CD?downloadformat=csv"
 zip_path <- file.path(raw_dir, "worldbank_gdp.zip")
@@ -56,6 +58,8 @@ stopifnot(all(c("Country Name", "Country Code") %in% names(raw)),
           all(c("Country Code", "Region") %in% names(metadata)))
 
 ```
+
+I kept individual economies and removed aggregate groups, such as regions and income groups.
 
 ```{r select-countries}
 is_economy <- !is.na(metadata$Region) & nzchar(trimws(metadata$Region))
@@ -90,6 +94,8 @@ clean$missing_gdp <- is.na(clean$gdp_current_usd)
 clean$nonpositive_gdp <- !clean$missing_gdp & clean$gdp_current_usd <= 0
 
 ```
+
+I calculated the summary statistics from the years with GDP data. Missing values were left blank in the exported CSV.
 
 ```{r calculate-statistics}
 stats <- data.frame()
@@ -170,6 +176,8 @@ write.csv(clean[clean$missing_gdp | clean$nonpositive_gdp, ],
           row.names = FALSE, na = "", fileEncoding = "UTF-8")
 
 ```
+
+Each row shows one economy. The year columns show annual GDP, and Count shows how many years had GDP data.
 
 ```{r combined-table, echo=TRUE, results="asis"}
 gdp_table <- data.frame(

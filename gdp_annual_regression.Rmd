@@ -5,13 +5,7 @@ date: "2026-11-25"
 output: html_document
 ---
 
-## Introduction
-
-I wanted to see whether economies with higher GDP tend to have higher or lower aviation accident rates. For this analysis, I used annual data from 2002 to 2023.
-
-## Data and methods
-
-I used the GDP and aviation CSVs already in our GitHub repository. I converted the GDP year columns into rows and matched the two tables by country code and year. Each matched row has one economy's GDP, accident count, and departures for one year. I kept years with zero accidents if they had GDP and departure data.
+I used annual GDP and flight data from 2002 to 2023. I matched the two datasets by country code and year.
 
 ```{r read-data}
 repo <- "https://raw.githubusercontent.com/ChrisSimoneau/HCIN5400/"
@@ -54,8 +48,6 @@ model_data <- subset(annual, Departures > 0 & gdp_current_usd > 0 &
 model_data$log2_gdp <- log2(model_data$gdp_current_usd)
 ```
 
-The CSV below contains the same rows used in the regression. The accident rate column is included for reference.
-
 ```{r export-regression-data}
 regression_data <- model_data[c("Country.Name", "Country.Code", "Year",
                                 "gdp_current_usd", "Accidents", "Departures")]
@@ -63,6 +55,8 @@ regression_data$Accidents_per_million <- model_data$Accidents_per_million
 write.csv(regression_data, "gdp_annual_regression_data_with_rates.csv",
           row.names = FALSE)
 ```
+
+I used accident counts and accounted for the number of departures. The model compares economies in the same year.
 
 ```{r regression}
 fit <- glm(
@@ -80,8 +74,6 @@ n <- nobs(fit)
 scores <- model.matrix(fit) * (model_data$Accidents - fitted(fit))
 country_scores <- rowsum(scores, model_data$Country.Code)
 economies <- nrow(country_scores)
-
-# Calculate the clustered standard error for the GDP coefficient.
 gdp_weights <- vcov(fit)[, "log2_gdp"]
 adjustment <- economies / (economies - 1) * (n - 1) / (n - fit$rank)
 se <- sqrt(adjustment * sum((country_scores %*% gdp_weights)^2))
@@ -120,9 +112,4 @@ ggplot(plot_data, aes(x = estimate, y = comparison)) +
 
 ## Results
 
-The regression included 3,277 annual records from 173 economies. When comparing two economies in the same year, the model estimated that an economy with twice the GDP of the other had a 22% lower recorded accident rate per departure. The estimated rate ratio was 0.777 (95% confidence interval: 0.737 to 0.820).
-
-
-
-
-
+The regression used 3,277 annual records from 173 economies. In the same year, an economy with twice the GDP had an estimated recorded accident rate per departure about 22% lower. The estimated rate ratio was 0.777 (95% CI 0.737 to 0.820).

@@ -1,0 +1,548 @@
+---
+title: "HCIN5400 project"
+author: "Christian Simoneau"
+date: "2026-10-18"
+output: html_document
+---
+
+## Load and Clean data
+```{r}
+## Immports
+library(tidyverse)
+library(lubridate)
+library(jsonlite)
+library(stringi)
+library(ggplot2)
+library(dplyr)
+library(stringr)
+library(tidytext)
+library(scales)
+
+#Load dataset
+input_file <- "C:/Users/cpeng/Downloads/archive/accident_details_compiled.csv" ## path to directory where file will be ran... Kagle did not let me run via URL for R, I think it did for python?
+raw_data <- read_csv(input_file, show_col_types = FALSE)
+
+# Standardize column names (raw file has "Flight #", "AC Type", "cn / ln", etc.)
+names(raw_data) <- c("source", "date", "time", "location", "operator", "flight_no",
+                     "route", "ac_type", "registration", "cn_ln", "aboard",
+                     "fatalities", "ground", "summary")
+
+# case stuff
+rx <- function(x) regex(paste(x, collapse = "|"), ignore_case = TRUE)
+
+## Military filtering
+military_op <- rx(c("^\\s*mil+i?tary", "/\\s*military", "air ?force", "\\barmy\\b",
+                    "\\bnavy\\b", "naval", "marine corps", "\\bUSAF\\b", "\\bRAF\\b",
+                    "\\bIAF\\b", "national guard", "luftwaffe", "luftstreitkr",
+                    "defen[sc]e", "ministry of", "fuerza\\s+a", "ej[eé]rcito",
+                    "armada", "aeronautica militare?", "\\bforce\\b", "soviet air"))
+military_sum <- rx(c("military (flight|aircraft|transport|plane)",
+                     "air force (plane|aircraft|transport)"))
+military_ac  <- rx(c("\\bKC-?\\d", "hercules"))
+
+helicopter_ac <- rx(c("helicopter", "rotor", "rotocraft", "copter", "ecureuil",
+                      "\\bMi-?\\d", "\\bMil\\b", "sikors", "\\bAS[- ]?3\\d\\d",
+                      "\\bSA ?3\\d\\d", "\\bBell\\b", "robinson", "agusta",
+                      "\\bEC[- ]?\\d{3}", "\\bBO[- ]?105", "\\bS-?(58|61|64|70|76|92)\\b",
+                      "puma", "chinook", "vertol", "alouette", "frelon",
+                      "\\bUH-?\\d", "\\bCH-?\\d", "\\bAW ?\\d{3}", "hughes", "\\bMD ?500"))
+
+## Banning the 2 remaining goodyear zepplins
+non_airplane_ac <- rx(c("balloon", "blimp", "airship", "glider", "zeppelin"))
+
+
+## Sorry Wilson, no cargo allowed
+cargo_op  <- rx(c("cargo", "freight", "parcel", "courier", "\\bmail\\b", "\\bFedEx\\b",
+                  "\\bUPS\\b", "\\bDHL\\b", "aeropostale", "air ?lift"))
+cargo_sum <- rx(c("cargo (plane|flight|aircraft)", "freighter", "all[- ]cargo",
+                  "carrying cargo", "mail (plane|flight)"))
+
+## UN Edge case was fun...Also other government stuff
+govt_op <- rx(c("government", "presidential", "police", "united nations", "\\bUN\\b",
+                "red cross", "border (guard|patrol)", "customs", "emergency (ministry|situations)",
+                "emercom", "\\bFAA\\b", "\\bNASA\\b", "forest service", "state aviation",
+                "royal flight"))
+
+surveillance_kw <- rx(c("surveillance (flight|mission|aircraft|plane)", "reconnaissance",
+                        "aerial survey", "survey flight", "aerial photograph", "\\bspy\\b",
+                        "intelligence", "news (helicopter|plane|aircraft)"))
+
+## More edge cases
+private_op <- rx(c("(^|-\\s*)private", "charter", "taxi", "air ambulance",
+                   "flying (club|service)", "illegal flight"))
+## Rip Sky King
+illegal_sum <- rx(c("illegal", "unauthori[sz]ed", "unlicensed", "unregistered", "smuggl",
+                    "drug (smuggl|traffick|flight|run)", "narcotic", "contraband",
+                    "clandestine", "stolen|steal"))
+
+## Other edge cases that  can technically be tied to an airliner if it was a training flight or inaugural...cool ferrying edge case sucked
+non_revenue_kw <- rx(c("test flight", "training flight", "ferry flight", "positioning flight",
+                       "delivery flight", "demonstration flight", "air show", "flight test",
+                       "maintenance flight", "demonstration", "\\btest\\b"))
+
+# FILTER
+flagged <- raw_data %>%
+  mutate(
+    across(c(operator, route, ac_type, summary), ~ replace_na(as.character(.x), "")),
+    aboard_total = suppressWarnings(as.numeric(str_extract(aboard, "^\\s*\\d+"))),
+    passengers   = suppressWarnings(as.numeric(str_match(aboard, "passengers:\\s*(\\d+)")[, 2])),
+    crew         = suppressWarnings(as.numeric(str_match(aboard, "crew:\\s*(\\d+)")[, 2])),
+    date_parsed  = mdy(date),
+    year         = year(date_parsed)
+  ) %>%
+  # 2002-2023
+  filter(!is.na(date_parsed),
+         date_parsed >= as.Date("2002-01-01"),
+         date_parsed <= as.Date("2023-12-31")) %>%
+  # Duplicate removal because there was a goose (plane, not the animal or Goose from top gun(RIP GOOSE))
+  distinct(date, operator, registration, location, ac_type, aboard, .keep_all = TRUE) %>%
+  # Matching and filtering
+  mutate(excluded_because = case_when(
+    str_detect(operator, military_op) | str_detect(summary, military_sum) ~ "Military aviation",
+    str_detect(ac_type, helicopter_ac) | str_detect(summary, regex("helicopter", ignore_case = TRUE)) ~ "Helicopter",
+    str_detect(ac_type, military_ac)                                       ~ "Military aviation",
+    str_detect(ac_type, non_airplane_ac)                                   ~ "Balloon / airship / glider",
+    str_detect(operator, cargo_op) | str_detect(summary, cargo_sum)        ~ "Cargo flight",
+    passengers == 0 |
+      (is.na(passengers) & !is.na(aboard_total) & !is.na(crew) & aboard_total == crew) ~ "No passengers",
+    str_detect(operator, govt_op)                                          ~ "Government flight",
+    str_detect(paste(operator, route, summary), surveillance_kw)           ~ "Surveillance mission",
+    str_detect(operator, private_op) | str_detect(summary, illegal_sum)    ~ "Private / charter / illegal",
+    str_detect(route, non_revenue_kw) | str_detect(summary, non_revenue_kw) ~ "Test / ferry / training",
+    operator %in% c("", "?", "-")                                          ~ "Unknown operator",
+    TRUE ~ NA_character_
+  ))
+
+# TABLES
+commercial_pax <- flagged %>% filter(is.na(excluded_because)) %>% select(-excluded_because)
+all_excluded   <- flagged %>% filter(!is.na(excluded_because))
+
+# Later use for alias
+curated_data <- commercial_pax
+
+# SUMMARY
+cat("Rows in raw file:                         ", nrow(raw_data), "\n")
+cat("Rows in date range (after de-duplication):", nrow(flagged), "\n")
+cat("Rows after exclusions:                    ", nrow(commercial_pax), "\n\n")
+all_excluded %>% count(excluded_because, sort = TRUE) %>% print()
+
+# check no dups, we had a double goose before (Not the animal or goose from top gun, but the plane)
+dups <- commercial_pax %>%
+  count(date, operator, registration, location, ac_type, aboard) %>%
+  filter(n > 1)
+stopifnot(nrow(dups) == 0)
+cat("\nDuplicate check passed: no duplicate rows in commercial_pax\n\n")
+
+# Otters! looking at the data frame we see lots of them so we will do this to get all variants
+otter_rx <- rx(c("otter", "\\bDHC-?[36]\\b")) ## looks at otter aircraft by nickname or its type dhc for error handeling
+
+otters <- commercial_pax %>%
+  mutate(ac_type = str_squish(ac_type)) %>%
+  filter(str_detect(ac_type, otter_rx))
+
+cat("Total Otter aircraft accidents in dataset:", nrow(otters), "\n")
+
+```
+
+
+## Attaching airliner to each country
+```{r}
+# helper to get rid of accent characters, see below where it can/may cause issues
+norm_name <- function(x) {
+  x %>%
+    stri_trans_general("Latin-ASCII") %>%      # Aérea -> Aerea, Türkiye -> Turkiye
+    str_to_lower() %>%
+    str_replace_all("&", " and ") %>%
+    str_replace_all("[^a-z0-9 ]", " ") %>%
+    str_squish()
+}
+
+# language cleaner
+clean_operator <- function(x) x %>% str_remove_all("\\(.*?\\)") %>% str_remove("/.*$") %>% str_squish()
+
+# path to file this can be changed
+json_file <- "C:/Users/cpeng/Desktop/airlines_by_country.json" ## this is the webscrapper file from python json was easier than csv
+
+if (!file.exists(json_file)) {
+  stop("Can't find the JSON file at: ", json_file,
+       "\nR is looking from this folder: ", getwd(),
+       "\nPut the file there or use the full path.")
+}
+
+rm(list = intersect("raw_lookup", ls()))          # clear any stale object with this name
+raw_lookup <- fromJSON(json_file) %>% as_tibble() 
+stopifnot(is.data.frame(raw_lookup), all(c("Country", "Airline", "Airline_URL") %in% names(raw_lookup)))
+
+# The URL ends in the real airline name so hey task failed successfully
+url_name <- function(u) {
+  slug <- str_match(u, "/airline/([^/?#]+)")[, 2]
+  slug <- vapply(replace_na(slug, ""), utils::URLdecode, character(1), USE.NAMES = FALSE)
+  str_replace_all(slug, "-", " ")
+}
+
+airline_names <- bind_rows(
+  # names as listed in the scrape 
+  raw_lookup %>%
+    filter(!str_detect(Airline, "^[0-9,]+$")) %>%
+    transmute(Country, name = Airline),
+  # names recovered from the URL slug
+  raw_lookup %>%
+    transmute(Country, name = url_name(Airline_URL))
+) %>%
+  filter(!is.na(name), name != "") %>%
+  distinct(Country, name) %>%
+  mutate(key = norm_name(name))
+
+# One row per name
+lookup_exact <- airline_names %>%
+  filter(nchar(key) > 1) %>%
+  group_by(key) %>%
+  summarise(countries = list(sort(unique(Country))), .groups = "drop")
+
+lookup_candidates <- function(keys, lookup) lookup$countries[match(keys, lookup$key)]
+
+# We use this to pick and map to country codes below
+pick_country <- function(candidates, reg_c) {
+  map2_chr(candidates, reg_c, function(cs, r) {
+    if (is.null(cs)) NA_character_
+    else if (length(cs) == 1) cs
+    else if (!is.na(r) && r %in% cs) r
+    else NA_character_
+  })
+}
+
+#  ICAO nationality marks: Retrieved from https://www.icao.int/sites/default/files/airnavigation/NationalityMarks/Nationality_Marks_en.pdf
+## we are going to use these to map all crashes to their respective country
+reg_prefix_country <- c(
+  "N"="United States","AA"="United States","K"="United States","W"="United States",
+  "A2"="Botswana","A3"="Tonga","A40"="Oman","A5"="Bhutan","A6"="United Arab Emirates","A7"="Qatar","A9C"="Bahrain","AP"="Pakistan",
+  "B"="China","BH"="Hong Kong","BK"="Hong Kong","BL"="Hong Kong","BM"="Macao",
+  "C"="Canada","C2"="Naoero","C3"="Andorra","C5"="Gambia","C6"="Bahamas","C9"="Mozambique","CC"="Chile","CN"="Morocco","CP"="Bolivia","CS"="Portugal","CU"="Cuba","CX"="Uruguay",
+  "D"="Germany","D2"="Angola","D4"="Cape Verde","D6"="Comoros","DQ"="Fiji","E3"="Eritrea","E5"="Cook Islands","E7"="Bosnia And Herzegovina",
+  "EC"="Spain","EI"="Ireland","EK"="Armenia","EP"="Iran, Islamic Republic Of","ER"="Moldova, Republic Of","ES"="Estonia","ET"="Ethiopia","EW"="Belarus","EX"="Kyrgyzstan","EY"="Tajikistan","EZ"="Turkmenistan",
+  "F"="France","FO"="French Polynesia","G"="United Kingdom",
+  "H4"="Solomon Islands","HA"="Hungary","HB"="Switzerland","HC"="Ecuador","HH"="Haiti","HI"="Dominican Republic","HK"="Colombia","HL"="Korea, Republic Of","HP"="Panama","HR"="Honduras","HS"="Thailand","HZ"="Saudi Arabia",
+  "I"="Italy","J2"="Djibouti","J3"="Grenada","J5"="Guinea-Bissau","J6"="Saint Lucia","J7"="Dominica","J8"="Saint Vincent And The Grenadines","JA"="Japan","JY"="Jordan",
+  "LN"="Norway","LV"="Argentina","LQ"="Argentina","LX"="Luxembourg","LY"="Lithuania","LZ"="Bulgaria",
+  "OB"="Peru","OD"="Lebanon","OE"="Austria","OH"="Finland","OK"="Czechia","OM"="Slovakia","OO"="Belgium","OY"="Denmark",
+  "P"="Korea, Democratic People's Republic Of","P2"="Papua New Guinea","P4"="Aruba","PH"="Netherlands","PJ"="Netherlands Antilles","PK"="Indonesia",
+  "PP"="Brazil","PR"="Brazil","PS"="Brazil","PT"="Brazil","PU"="Brazil","PZ"="Suriname",
+  "RA"="Russian Federation","RF"="Russian Federation","CCCP"="Russian Federation","RDPL"="Lao People's Democratic Republic","RP"="Philippines",
+  "S2"="Bangladesh","S5"="Slovenia","S7"="Seychelles","S9"="Sao Tome And Principe","SE"="Sweden","SP"="Poland","ST"="Sudan","SU"="Egypt","SX"="Greece",
+  "T2"="Tuvalu","T3"="Kiribati","T7"="San Marino","T8"="Palau","TC"="Türkiye","TF"="Iceland","TG"="Guatemala","TI"="Costa Rica","TJ"="Cameroon",
+  "TL"="Central African Republic","TN"="Congo","TR"="Gabon","TS"="Tunisia","TT"="Chad","TU"="Cote d'Ivoire","TY"="Benin","TZ"="Mali",
+  "UK"="Uzbekistan","UN"="Kazakhstan","UP"="Kazakhstan","UR"="Ukraine",
+  "V2"="Antigua And Barbuda","V3"="Belize","V4"="Saint Kitts And Nevis","V5"="Namibia","V6"="Micronesia, Federated States Of","V7"="Marshall Islands","V8"="Brunei Darussalam",
+  "VH"="Australia","VN"="Viet Nam","VP"="United Kingdom","VPB"="Bermuda","VPC"="Cayman Islands","VPG"="Gibraltar","VQ"="United Kingdom","VQT"="Turks And Caicos Islands","VT"="India",
+  "XA"="Mexico","XB"="Mexico","XC"="Mexico","XT"="Burkina Faso","XU"="Cambodia","XY"="Myanmar","XZ"="Myanmar",
+  "YA"="Afghanistan","YI"="Iraq","YJ"="Vanuatu","YK"="Syrian Arab Republic","YL"="Latvia","YN"="Nicaragua","YR"="Romania","YS"="El Salvador","YU"="Serbia","YV"="Venezuela",
+  "Z"="Zimbabwe","Z3"="North Macedonia","ZA"="Albania","ZK"="New Zealand","ZP"="Paraguay","ZS"="South Africa",
+  "3A"="Monaco","3B"="Mauritius","3C"="Equatorial Guinea","3D"="Eswatini","3X"="Guinea","4K"="Azerbaijan","4L"="Georgia","4O"="Montenegro","4R"="Sri Lanka","4X"="Israel",
+  "5A"="Libya","5B"="Cyprus","5H"="Tanzania, United Republic Of","5N"="Nigeria","5R"="Madagascar","5T"="Mauritania","5U"="Niger","5V"="Togo","5W"="Samoa","5X"="Uganda","5Y"="Kenya",
+  "6O"="Somalia","6V"="Senegal","6Y"="Jamaica","7O"="Yemen","7P"="Lesotho","7Q"="Malawi","7T"="Algeria","8P"="Barbados","8Q"="Maldives","8R"="Guyana",
+  "9A"="Croatia","9G"="Ghana","9H"="Malta","9J"="Zambia","9K"="Kuwait","9L"="Sierra Leone","9M"="Malaysia","9N"="Nepal",
+  "9Q"="Congo, The Democratic Republic Of The","9S"="Congo, The Democratic Republic Of The","9U"="Burundi","9V"="Singapore","9XR"="Rwanda","9Y"="Trinidad And Tobago"
+)
+
+reg_to_country <- function(reg) {
+  r <- str_remove_all(str_to_upper(replace_na(as.character(reg), "")), "[^A-Z0-9]")   # "C-GPCD" -> "CGPCD"
+  by_prefix <- coalesce(unname(reg_prefix_country[substr(r, 1, 4)]),   
+                        unname(reg_prefix_country[substr(r, 1, 3)]),
+                        unname(reg_prefix_country[substr(r, 1, 2)]),
+                        unname(reg_prefix_country[substr(r, 1, 1)]))
+  case_when(r == ""                    ~ NA_character_,
+            str_detect(r, "^B\\d{5}$") ~ "Taiwan",          # Taiwan uses 5-digit for some reason
+            str_detect(r, "^N\\d")     ~ "United States",
+            TRUE                       ~ by_prefix)
+}
+
+# Edge cases
+manual_overrides <- tribble(
+  ~pattern,    ~country,
+  "^comair$",  "United States",   
+  "metrojet",  "Russian Federation"   # Kogalymavia / Metrojet
+) 
+
+##map to each
+manual_country <- function(op) {
+  out <- rep(NA_character_, length(op))
+  for (i in rev(seq_len(nrow(manual_overrides)))) {
+    hit <- str_detect(op, regex(manual_overrides$pattern[i], ignore_case = TRUE))
+    out[hit] <- manual_overrides$country[i]
+  }
+  out
+}
+
+# Join Crash and country
+crashes_country <- curated_data %>%
+  filter(!is.na(operator), operator != "") %>%
+  mutate(
+    key_full    = norm_name(operator),
+    key_clean   = norm_name(clean_operator(operator)),
+    reg_country = reg_to_country(registration),
+
+    c_manual = manual_country(operator),
+    c_exact  = pick_country(lookup_candidates(key_full,  lookup_exact), reg_country),
+    c_clean  = pick_country(lookup_candidates(key_clean, lookup_exact), reg_country),
+
+    Country = coalesce(c_manual, c_exact, c_clean, reg_country),
+    country_source = case_when(
+      !is.na(c_manual)      ~ "manual override",
+      !is.na(c_exact)       ~ "airline list: exact name",
+      !is.na(c_clean)       ~ "airline list: cleaned name",
+      !is.na(reg_country)   ~ "registration prefix",
+      TRUE                  ~ "unmatched"),
+    country_differs_from_registry = !is.na(reg_country) & Country != reg_country
+  )
+
+# Check if any are unmatched
+unmatched_n <- sum(is.na(crashes_country$Country))
+
+cat("Matched:", sum(!is.na(crashes_country$Country)), "of", nrow(crashes_country), "\n")
+
+## if any are unmatched we can see here
+if (unmatched_n == 0) {
+  cat("All rows have a matched Country!\n\n") ## we want this
+} else {
+  cat("Warning:", unmatched_n, "rows have NA in Country.\n\n")## this is a BIG no no
+}
+
+crashes_country %>%
+  count(country_source, sort = TRUE) %>%
+  print()
+# Crashes by country chart
+country_counts <- crashes_country %>%
+  filter(!is.na(Country)) %>%
+  count(Country, sort = TRUE)
+
+country_counts
+
+country_counts %>%
+  slice_max(n, n = 15, with_ties = FALSE) %>%
+  ggplot(aes(x = reorder(Country, n), y = n)) +
+  geom_col(fill = "darkslateblue") +
+  coord_flip() +
+  labs(title = "Top 15 Countries by Accident Count",
+       subtitle = "Commercial Passenger Fixed-Wing Aircraft (2002–2023)",
+       x = "Country", y = "Number of Accidents") +
+  theme_minimal()
+
+
+## for rasha print data
+write_csv(crashes_country, "crashes_with_country_2002_2023.csv")
+```
+
+## Most Frequent Aircraft crashed
+```{r}
+
+# Tally top 15 aircraft types and visualize
+curated_data %>%
+  filter(!is.na(ac_type), ac_type != "") %>%
+  mutate(ac_type = str_to_title(trimws(ac_type))) %>%
+  count(ac_type, sort = TRUE) %>%
+  slice_max(n, n = 15, with_ties = FALSE) %>%
+  ggplot(aes(x = reorder(ac_type, n), y = n)) +
+  geom_col(fill = "darkcyan") +
+  geom_text(aes(label = n), hjust = -0.2, size = 3.5) +
+  scale_y_continuous(
+    breaks = scales::breaks_pretty(),
+    labels = scales::label_number(accuracy = 1),
+    expand = expansion(mult = c(0, 0.1))
+  ) +
+  coord_flip() +
+  labs(
+    title = "Top 15 Aircraft Types by Accident Count",
+    subtitle = "Commercial Passenger Fixed-Wing Aircraft (2002–2023)",
+    x = "Aircraft Type / Model",
+    y = "Number of Accidents"
+  ) +
+  theme_minimal()
+```
+
+
+## Determine cause of crash with NLP
+```{r}
+## NLP to find out causes of crash
+# prep/standardize text
+crash_text <- curated_data %>%
+  mutate(
+    crash_id = row_number(),
+    summary_clean = summary %>%
+      str_to_lower() %>%
+      str_replace_all("[^a-z\\s-]", " ") %>%
+      str_squish()
+  ) %>%
+  filter(summary_clean != "")
+
+# generic crash words that aren't helpful
+custom_stop <- c("aircraft", "plane", "flight", "airport", "crashed", "crash",
+                 "airlines", "airline", "killed", "passengers", "crew", "people",
+                 "miles", "approximately", "near", "shortly", "ground crew", "route",
+                 "left", "returned", "flying", "feet", "minutes", "hours")
+
+# Remove most frequent
+word_counts <- crash_text %>%
+  unnest_tokens(word, summary_clean) %>%
+  anti_join(stop_words, by = "word") %>%
+  filter(!word %in% custom_stop, nchar(word) > 2) %>%
+  count(word, sort = TRUE)
+
+word_counts %>% slice_head(n = 25) %>% print()
+
+
+
+# Crash classificaiton brute forcey style
+cause_dict <- tribble(
+  ~cause,                          ~pattern,
+  "Weather / low visibility",      "weather|fog|storm|thunderstorm|wind ?shear|crosswind|microburst|visibility|rain|snow|icing|\\bice\\b|turbulence|lightning|hail|sandstorm|cyclone|typhoon|hurricane",
+  "Terrain / mountain impact", "\\bmountains?\\b|\\bterrain\\b|\\bhills?\\b|\\bridges?\\b|\\btrees?\\b|\\bcfit\\b|\\bpeaks?\\b",
+  "Engine / mechanical failure",   "engine|mechanical|malfunction|technical (problem|failure|fault)|hydraulic|landing gear|propeller|turbine|flame ?out|power loss|loss of power|\\bfailed\\b|\\bfailure\\b",
+  "Fire / explosion",              "\\bfire\\b|explo|smoke|caught fire|flames|flame out",
+  "Fuel related",                  "fuel|ran out of|exhaust(ed|ion)",
+  "Pilot / crew error",            "pilot error|crew error|human error|misjudg|disorient|fatigue|improper|mistake|spatial|loss of control|lost|vertigo control|unstabili[sz]ed|stall|too (low|high|fast|slow)|failed to",
+  "Runway excursion / landing",    "runway|overran|overrun|veered|skidded|undershot|hard landing|aborted (take-?off|landing)|touchdown",
+  "Collision (air / ground / bird)","collid|clipped|clip|ram|collision|mid-?air|bird ?strike|\\bbirds?\\b",
+  "Intentional / Terrorist",        "hijack|terror|bomb|shot down|missile|suicide|sabotage|deliberate|intentional",
+  "Structural failure",            "structural|decompression|broke (apart|up)|disintegrat|separat(ed|ion)|wing (failure|broke)|tail (failure|broke)",
+  "Unknown / Other",        "unknown|undetermined|unclear|not known"
+) 
+## Unknown/other is either due to cause not being listead at the time or not being logged correctly due to language differences
+
+
+# Crash Cause, Can be logged as multiple
+crash_causes <- map2_dfr(cause_dict$cause, cause_dict$pattern, function(cause, pat) {
+  crash_text %>%
+    filter(str_detect(summary_clean, regex(pat))) %>%
+    transmute(crash_id, cause = cause)
+}) %>%
+  distinct()
+
+n_total      <- nrow(crash_text)
+n_classified <- n_distinct(crash_causes$crash_id)
+
+cause_summary <- crash_causes %>%
+  count(cause, sort = TRUE, name = "n_crashes") %>%
+  mutate(pct_of_crashes = round(100 * n_crashes / n_total, 1))
+
+cat("Crashes with usable summary text:", n_total, "\n")
+cat("Crashes matched to >= 1 cause:   ", n_classified,
+    sprintf("(%.1f%%)\n\n", 100 * n_classified / n_total))
+print(cause_summary)
+
+cat("\nMOST COMMON REASON:", cause_summary$cause[1],
+    sprintf("(%d crashes, %.1f%% of crashes)\n",
+            cause_summary$n_crashes[1], cause_summary$pct_of_crashes[1]))
+
+# Plot to bar graph
+cause_summary %>%
+  ggplot(aes(x = reorder(cause, n_crashes), y = n_crashes)) +
+  geom_col(fill = "firebrick") +
+  geom_text(aes(label = paste0(n_crashes, " (", pct_of_crashes, "%)")),
+            hjust = -0.1, size = 3.5) +
+  scale_y_continuous(expand = expansion(mult = c(0, 0.2))) +
+  coord_flip() +
+  labs(title = "Most Common Reasons for Commercial Passenger Crashes",
+       subtitle = "Classification of accident summaries (2002–2023)",
+       x = NULL, y = "Number of Crashes") +
+  theme_minimal()
+
+```
+
+
+```{r}
+# Top 5 countries by accident count
+top5_countries <- crashes_country %>%
+  filter(!is.na(Country)) %>%
+  count(Country, sort = TRUE) %>%
+  slice_max(n, n = 5, with_ties = FALSE) %>%
+  pull(Country)
+
+# Prep summary text for the top 5 countries only
+country_text <- crashes_country %>%
+  filter(Country %in% top5_countries) %>%
+  mutate(
+    crash_id = row_number(),
+    summary_clean = summary %>%
+      replace_na("") %>%
+      str_to_lower() %>%
+      str_replace_all("[^a-z\\s-]", " ") %>%
+      str_squish()
+  ) %>%
+  filter(summary_clean != "")
+
+# Crashes per country (denominator for the percentages)
+country_totals <- country_text %>% count(Country, name = "n_total")
+
+# Pair each crash with matching cause keywords
+country_causes <- map2_dfr(cause_dict$cause, cause_dict$pattern, function(cause, pat) {
+  country_text %>%
+    filter(str_detect(summary_clean, regex(pat))) %>%
+    transmute(crash_id, Country, cause = cause)
+}) %>%
+  distinct()
+
+#  
+unknown <- country_text %>%
+  filter(!crash_id %in% country_causes$crash_id) %>%
+  transmute(crash_id, Country, cause = "Unknown / Other")
+
+#Percent = % of that country's crashes
+cause_data_all <- bind_rows(country_causes, unknown) %>%
+  distinct() %>%
+  count(Country, cause, name = "n_crashes") %>%
+  complete(Country, cause, fill = list(n_crashes = 0)) %>%
+  left_join(country_totals, by = "Country") %>%
+  mutate(pct = n_crashes / n_total,
+         label = scales::percent(pct, accuracy = 1),
+         Country = factor(Country, levels = top5_countries))
+
+# Order causes by total crashes
+cause_order <- cause_data_all %>%
+  group_by(cause) %>%
+  summarise(total = sum(n_crashes), .groups = "drop") %>%
+  arrange(cause == "Unknown / Other", desc(total)) %>%
+  pull(cause)
+
+
+## plot
+plot_data <- cause_data_all %>%
+  mutate(
+    cause = factor(cause, levels = rev(cause_order)),
+    label = ifelse(pct == 0, "–", scales::percent(pct, accuracy = 1))
+  )
+
+
+## heat map... had help stylizing with copilot
+ggplot(plot_data, aes(x = Country, y = cause, fill = pct)) +
+  geom_tile(colour = "white", linewidth = 1.2) +
+  geom_text(aes(label = label, colour = pct < 0.08 | pct > 0.45),
+            size = 4, fontface = "bold") +
+  scale_colour_manual(values = c("grey20", "white"), guide = "none") +
+  scale_fill_gradient2(
+    low = "#2166AC", mid = "#F7F7F7", high = "#B2182B",
+    midpoint = 0.25, limits = c(0, NA),
+    labels = scales::percent_format(accuracy = 1),
+    name = "Share of\ncountry's crashes"
+  ) +
+  scale_x_discrete(position = "top", labels = scales::label_wrap(10)) +
+  labs(
+    title    = "Reasons Associated With A Commercial Aviation Crash",
+    subtitle = "Share of each country's crashes whose summary mentions the cause, 2002–2023",
+    caption  = "Top 5 countries by accident count. A crash can have more than one cause, so columns don't sum to 100%.",
+    x = NULL, y = NULL
+  ) +
+  theme_minimal(base_size = 13) +
+  theme(
+    plot.title.position   = "plot",
+    plot.caption.position = "plot",
+    plot.title    = element_text(face = "bold", size = 16),
+    plot.subtitle = element_text(colour = "grey35", margin = margin(b = 10)),
+    plot.caption  = element_text(colour = "grey45", size = 9, hjust = 0),
+    axis.text.x   = element_text(face = "bold", colour = "grey15",size = 8),
+    axis.text.y   = element_text(colour = "grey15"),
+    panel.grid    = element_blank(),
+    legend.position = "right",
+    plot.background = element_rect(fill = "white", colour = NA)
+  )
+
+```

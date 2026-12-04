@@ -8,16 +8,9 @@ output: html_document
 I used annual GDP and flight data from 2002 to 2023. I matched the two datasets by country code and year.
 
 ```{r read-data}
-repo <- "https://raw.githubusercontent.com/ChrisSimoneau/HCIN5400/"
-gdp_wide <- read.csv(
-  paste0(repo, "de40a22a8386e69549ad1f7a46ae0a8a65c7da1c/",
-         "gdp_annual_and_statistics_by_country.csv"),
-  check.names = FALSE
-)
-flights <- read.csv(
-  paste0(repo, "c1dc63208652d0264e16dddd2d9525d455a9dd08/",
-         "accidents_departures_country_year_2002_2023.csv")
-)
+gdp_wide <- read.csv("gdp_annual_and_statistics_by_country.csv",
+                     check.names = FALSE)
+flights <- read.csv("accidents_departures_country_year_2002_2023.csv")
 ```
 
 ```{r reshape-gdp}
@@ -56,53 +49,72 @@ write.csv(regression_data, "gdp_annual_regression_data_with_rates.csv",
           row.names = FALSE)
 ```
 
-I used accident counts and accounted for the number of departures. The model compares economies in the same year.
+## Zero-inflated Poisson regression
 
-```{r regression}
-fit <- glm(
-  Accidents ~ log2_gdp + factor(Year),
-  offset = log(Departures),
-  family = poisson(),
+I used a zero-inflated Poisson model on the annual records. The count part uses annual GDP and year, with departures as the exposure. The model allows for an extra chance of recording zero accidents, held constant across records. I used ZIP because it had a lower AIC than standard Poisson on the same data.
+
+```{r zip-regression}
+fit <- pscl::zeroinfl(
+  Accidents ~ log2_gdp + factor(Year) + offset(log(Departures)) | 1,
   data = model_data,
-  na.action = na.fail
+  dist = "poisson"
 )
-round(exp(coef(fit)[["log2_gdp"]]), 3)
+stopifnot(fit$converged)
+
+estimate <- coef(fit, model = "count")[["log2_gdp"]]
+rate_ratio <- exp(estimate)
+
+observed_zeros <- sum(model_data$Accidents == 0)
+extra_zero <- predict(fit, type = "zero")
+count_mean <- predict(fit, type = "count")
+zero_probability <- extra_zero + (1 - extra_zero) * dpois(0, count_mean)
 ```
 
 ```{r clustered-interval}
-n <- nobs(fit)
-scores <- model.matrix(fit) * (model_data$Accidents - fitted(fit))
+# For a zero count, calculate the probability it came from the Poisson part.
+from_count <- rep(1, nrow(model_data))
+is_zero <- model_data$Accidents == 0
+from_count[is_zero] <- (1 - extra_zero[is_zero]) *
+  exp(-count_mean[is_zero]) / zero_probability[is_zero]
+
+# Combine both parts of the model before grouping scores by economy.
+count_score <- model.matrix(fit, model = "count") *
+  (from_count * (model_data$Accidents - count_mean))
+zero_score <- model.matrix(fit, model = "zero") *
+  (1 - from_count - extra_zero)
+scores <- cbind(count_score, zero_score)
 country_scores <- rowsum(scores, model_data$Country.Code)
+
+n <- nrow(model_data)
 economies <- nrow(country_scores)
-gdp_weights <- vcov(fit)[, "log2_gdp"]
-adjustment <- economies / (economies - 1) * (n - 1) / (n - fit$rank)
+gdp_weights <- vcov(fit)[, "count_log2_gdp"]
+adjustment <- economies / (economies - 1) * (n - 1) / (n - ncol(scores))
 se <- sqrt(adjustment * sum((country_scores %*% gdp_weights)^2))
-estimate <- coef(fit)[["log2_gdp"]]
-rate_ratio <- exp(estimate)
-percent_lower <- 100 * (1 - rate_ratio)
-ci <- exp(estimate + c(-1, 1) * qt(.975, economies - 1) * se)
+ci <- exp(estimate + c(-1, 1) * qt(0.975, economies - 1) * se)
+stopifnot(is.finite(se), se > 0)
 
 data.frame(
   Annual_records = n,
   Economies = economies,
+  Observed_zero_records = observed_zeros,
+  Expected_zero_records = round(sum(zero_probability), 1),
   Rate_ratio = round(rate_ratio, 3),
-  Percent_lower = round(percent_lower, 1),
   CI_lower = round(ci[1], 3),
   CI_upper = round(ci[2], 3)
 )
 ```
 
-## Figure 1. Estimated accident rate ratio
+## Figure 1. Estimated accident rate ratio for a doubling of GDP
 
-```{r regression-figure, fig.width=6, fig.height=2.6}
+```{r regression-figure, fig.width=6.5, fig.height=2.6}
 library(ggplot2)
 
 plot_data <- data.frame(
   estimate = rate_ratio, lower = ci[1], upper = ci[2],
-  comparison = "GDP twice as high"
+  model = "Zero-inflated Poisson"
 )
 
-ggplot(plot_data, aes(x = estimate, y = comparison)) +
+ggplot(plot_data, aes(x = estimate, y = model)) +
   geom_vline(xintercept = 1, linetype = "dashed") +
   geom_errorbar(aes(xmin = lower, xmax = upper), orientation = "y", width = 0.12) +
   geom_point(size = 3) +
@@ -112,4 +124,4 @@ ggplot(plot_data, aes(x = estimate, y = comparison)) +
 
 ## Results
 
-The regression used 3,277 annual records from 173 economies. In the same year, an economy with twice the GDP had an estimated recorded accident rate per departure about 22% lower. The estimated rate ratio was 0.777 (95% CI 0.737 to 0.820).
+The regression used 3,277 annual records from 173 economies. When comparing two economies in the same year, the model estimated that the economy with twice the GDP had a recorded accident rate per departure about 24% lower. The estimated rate ratio was 0.762, with a 95% confidence interval of 0.709 to 0.819. The interval uses standard errors clustered by economy.

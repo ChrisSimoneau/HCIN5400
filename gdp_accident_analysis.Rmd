@@ -43,7 +43,7 @@ missing_gdp
 ```
 
 
-Each dot represents one economy. The x-axis shows average GDP on a log scale, and the y-axis shows recorded accidents per million departures.
+Each dot represents one economy. The five countries in the table are marked in color. The x-axis shows average GDP on a log scale, and the y-axis shows recorded accidents per million departures.
 
 ```{r plot-gdp-accident-rate}
 
@@ -58,13 +58,25 @@ plot(
   log = "x",
   xaxt = "n",
   pch = 19,
-  col = "steelblue",
+  col = "grey70",
   xlab = "Average GDP (current US$ billions, log scale)",
   ylab = "Accidents per million departures"
 )
 
 powers <- -1:4
 axis(1, at = 10^powers, labels = parse(text = paste0("10^", powers)))
+
+country_colors <- c("USA" = "#E69F00", "RUS" = "#C51B3A",
+                    "IDN" = "#00845F", "NPL" = "#8138A0", "CAN" = "#0057B8")
+country_names <- c("United States", "Russia", "Indonesia", "Nepal", "Canada")
+selected <- plot_data[match(names(country_colors), plot_data[["Country Code"]]), ]
+stopifnot(!anyNA(selected[["Country Code"]]))
+
+points(selected$mean_usd / 1e9, selected$Accidents_per_million,
+       col = country_colors, pch = 19,
+       cex = 1.3, lwd = 2)
+legend("topright", legend = country_names, col = country_colors,
+       pch = 19, pt.lwd = 2, bty = "n", cex = 0.85)
 ```
 
 ```{r gdp-accident-correlation}

@@ -43,73 +43,6 @@ missing_gdp
 ```
 
 
-Each dot represents one economy. The five countries in the table are marked in color. The x-axis shows average GDP on a log scale, and the y-axis shows recorded accidents per million departures.
-
-```{r plot-gdp-accident-rate}
-
-plot_data <- subset(
-  combined,
-  is.finite(mean_usd) & mean_usd > 0 & is.finite(Accidents_per_million)
-)
-
-plot(
-  plot_data$mean_usd / 1e9,
-  plot_data$Accidents_per_million,
-  log = "x",
-  xaxt = "n",
-  pch = 19,
-  col = "grey70",
-  xlab = "Average GDP (current US$ billions, log scale)",
-  ylab = "Accidents per million departures"
-)
-
-powers <- -1:4
-axis(1, at = 10^powers, labels = parse(text = paste0("10^", powers)))
-
-country_colors <- c("USA" = "#E69F00", "RUS" = "#C51B3A",
-                    "IDN" = "#00845F", "NPL" = "#8138A0", "CAN" = "#0057B8")
-country_names <- c("United States", "Russia", "Indonesia", "Nepal", "Canada")
-selected <- plot_data[match(names(country_colors), plot_data[["Country Code"]]), ]
-stopifnot(!anyNA(selected[["Country Code"]]))
-
-points(selected$mean_usd / 1e9, selected$Accidents_per_million,
-       col = country_colors, pch = 19,
-       cex = 1.3, lwd = 2)
-legend("topright", legend = country_names, col = country_colors,
-       pch = 19, pt.lwd = 2, bty = "n", cex = 0.85)
-```
-
-```{r gdp-accident-correlation}
-
-rho <- cor(
-  plot_data$mean_usd,
-  plot_data$Accidents_per_million,
-  method = "spearman"
-)
-
-nrow(plot_data)
-round(rho, 3)
-```
-
-Across 174 economies, average GDP and accident rates had a weak positive rank correlation (Spearman rho = 0.231).
-
-## Higher vs. lower GDP comparison
-
-
-I split the economies at the median average GDP. For each group, I divided total recorded accidents by total departures and multiplied by one million.
-
-```{r compare-gdp-groups}
-cutoff <- median(plot_data$mean_usd)
-plot_data$GDP_group <- ifelse(plot_data$mean_usd < cutoff,
-                             "Lower GDP", "Higher GDP")
-
-totals <- aggregate(cbind(Accidents, Departures) ~ GDP_group,
-                    data = plot_data, FUN = sum)
-totals$Economies <- as.integer(table(plot_data$GDP_group)[totals$GDP_group])
-totals$Accidents_per_million <- round(totals$Accidents / totals$Departures * 1e6, 3)
-knitr::kable(totals)
-```
-
 ### Average GDP and aviation accidents for five countries
 
 
@@ -129,3 +62,120 @@ knitr::kable(
                 "Accidents per million departures, 2002–2023")
 )
 ```
+
+Each dot represents one economy. The five colored points are the countries with the most operator-registered fatal accidents in Table 1 of the group paper. The x-axis shows average GDP on a log scale, and the y-axis shows total recorded accidents from 2002 to 2023.
+
+```{r plot-gdp-accident-count}
+
+plot_data <- subset(
+  combined,
+  is.finite(mean_usd) & mean_usd > 0 & is.finite(Accidents_per_million)
+)
+
+plot(
+  plot_data$mean_usd / 1e9,
+  plot_data$Accidents,
+  log = "x",
+  xaxt = "n",
+  pch = 19,
+  col = "grey70",
+  xlab = "Average GDP (current US$ billions, log scale)",
+  ylab = "Total recorded accidents"
+)
+
+powers <- -1:4
+axis(1, at = 10^powers, labels = format(10^powers, scientific = FALSE, big.mark = ",", trim = TRUE, drop0trailing = TRUE))
+
+country_colors <- c("USA" = "#E69F00", "RUS" = "#C51B3A",
+                    "IDN" = "#00845F", "NPL" = "#8138A0", "CAN" = "#0057B8")
+country_names <- c("United States", "Russia", "Indonesia", "Nepal", "Canada")
+selected <- plot_data[match(names(country_colors), plot_data[["Country Code"]]), ]
+stopifnot(!anyNA(selected[["Country Code"]]))
+
+points(selected$mean_usd / 1e9, selected$Accidents,
+       col = country_colors, pch = 19,
+       cex = 1.3, lwd = 2)
+legend("topleft", legend = country_names, col = country_colors,
+       pch = 19, pt.lwd = 2, bty = "n", cex = 0.85)
+```
+
+
+
+## Accident rates and flight volume
+
+The United States recorded 34 accidents and Nepal recorded 14. Their rates were about 0.17 and 21.43 accidents per million departures, respectively. The accident-rate ranking in the group paper includes economies with at least 10,000 departures per year on average. The GDP rate comparison here includes all 174 economies with usable GDP and accident-rate data.
+
+```{r gdp-accident-correlation}
+all_ranks <- cor.test(plot_data$mean_usd, plot_data$Accidents_per_million,
+                      method = "spearman", exact = FALSE)
+with_accidents <- subset(plot_data, Accidents > 0)
+accident_ranks <- cor.test(with_accidents$mean_usd, with_accidents$Accidents_per_million,
+                           method = "spearman", exact = FALSE)
+
+knitr::kable(data.frame(
+  Sample = c("All economies", "At least one recorded accident"),
+  Economies = c(nrow(plot_data), nrow(with_accidents)),
+  Spearman_rho = round(c(all_ranks$estimate, accident_ranks$estimate), 3),
+  P_value = format.pval(c(all_ranks$p.value, accident_ranks$p.value),
+                        digits = 3, eps = 0.001)
+))
+```
+
+Across all 174 economies, GDP and accident-rate ranks had a weak positive correlation (Spearman rho = 0.231, p = 0.0022). The 102 economies with no recorded accidents shared the lowest accident-rate rank. Of these, 64 were below the full-sample GDP median and 38 were in the higher GDP group. Forty-seven averaged fewer than 10,000 departures per year. Among the 72 economies with at least one recorded accident, the correlation was negative (rho = -0.817, p < 0.001). This exploratory comparison shows that the direction of the rank correlation is sensitive to the inclusion of zero-accident economies.
+
+## Higher vs. lower GDP comparison
+
+
+I split the economies at the sample median of average annual GDP (about US$41.9 billion). Economies at or above the median went into the higher GDP group. For each group, I divided total recorded accidents by total departures and multiplied by one million.
+
+```{r compare-gdp-groups}
+cutoff <- median(plot_data$mean_usd)
+plot_data$GDP_group <- ifelse(plot_data$mean_usd < cutoff,
+                             "Lower GDP", "Higher GDP")
+
+totals <- aggregate(cbind(Accidents, Departures) ~ GDP_group,
+                    data = plot_data, FUN = sum)
+totals$Economies <- as.integer(table(plot_data$GDP_group)[totals$GDP_group])
+totals$Accidents_per_million <- round(totals$Accidents / totals$Departures * 1e6, 3)
+knitr::kable(totals)
+```
+
+```{r gdp-group-bar-chart, fig.width=7, fig.height=4.5, dpi=180}
+groups <- totals[match(c("Lower GDP", "Higher GDP"), totals$GDP_group), ]
+rates <- groups$Accidents_per_million
+positions <- barplot(
+  rates,
+  names.arg = paste(groups$GDP_group, paste(groups$Economies, "economies"), sep = "\n"),
+  col = c("#A4502A", "#24668B"),
+  border = NA,
+  ylim = c(0, max(rates) * 1.2),
+  las = 1,
+  ylab = "Recorded accidents per million departures",
+  main = "Pooled accident rates by GDP group"
+)
+text(positions, rates, labels = sprintf("%.3f", rates), pos = 3)
+```
+
+## Sensitivity analysis
+
+To match the departure threshold used in the group paper's accident-rate ranking, I retained the 114 economies averaging at least 10,000 departures per year. I used the original GDP cutoff of about US$41.9 billion, so the retained economies stayed in their original GDP groups.
+
+```{r departure-threshold-sensitivity}
+enough_departures <- subset(plot_data, !Low_exposure_under_10k)
+filtered_totals <- aggregate(cbind(Accidents, Departures) ~ GDP_group,
+                             data = enough_departures, FUN = sum)
+filtered_totals <- filtered_totals[
+  match(c("Lower GDP", "Higher GDP"), filtered_totals$GDP_group), ]
+filtered_totals$Economies <- as.integer(
+  table(enough_departures$GDP_group)[filtered_totals$GDP_group])
+filtered_totals$Accidents_per_million <-
+  round(filtered_totals$Accidents / filtered_totals$Departures * 1e6, 3)
+knitr::kable(filtered_totals)
+
+filtered_ranks <- cor.test(enough_departures$mean_usd,
+                           enough_departures$Accidents_per_million,
+                           method = "spearman", exact = FALSE)
+print(filtered_ranks)
+```
+
+After filtering, the 35 lower-GDP economies recorded 2.006 accidents per million departures, and the 79 higher-GDP economies recorded 0.344. The higher-GDP group still had the lower pooled rate. The rank correlation was close to zero (Spearman rho = 0.083, p = 0.378).

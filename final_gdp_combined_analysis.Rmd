@@ -353,31 +353,6 @@ Figure 1. Average annual GDP and total recorded aviation accidents, 2002–2023.
 
 The United States recorded 34 accidents and Nepal recorded 14. Their rates were about 0.17 and 21.43 accidents per million departures, respectively. The accident-rate ranking in the group paper includes economies with at least 10,000 departures per year on average. The GDP rate comparison here includes all 174 economies with usable GDP and accident-rate data.
 
-```{r gdp-accident-correlation}
-all_ranks <- cor.test(plot_data$mean_usd, plot_data$Accidents_per_million,
-                      method = "spearman", exact = FALSE)
-with_accidents <- subset(plot_data, Accidents > 0)
-accident_ranks <- cor.test(with_accidents$mean_usd, with_accidents$Accidents_per_million,
-                           method = "spearman", exact = FALSE)
-
-no_accident <- plot_data$Accidents == 0
-gdp_median <- median(plot_data$mean_usd)
-c(zero_accident_economies = sum(no_accident),
-  below_median = sum(no_accident & plot_data$mean_usd < gdp_median),
-  at_or_above_median = sum(no_accident & plot_data$mean_usd >= gdp_median),
-  under_10k_departures = sum(no_accident & plot_data$Low_exposure_under_10k))
-
-knitr::kable(data.frame(
-  Sample = c("All economies", "At least one recorded accident"),
-  Economies = c(nrow(plot_data), nrow(with_accidents)),
-  Spearman_rho = round(c(all_ranks$estimate, accident_ranks$estimate), 3),
-  P_value = format.pval(c(all_ranks$p.value, accident_ranks$p.value),
-                        digits = 3, eps = 0.001)
-))
-```
-
-Across all 174 economies, GDP and accident-rate ranks had a weak positive correlation (Spearman rho = 0.231, p = 0.0022). The 102 economies with no recorded accidents shared the lowest accident-rate rank. Of these, 64 were below the full-sample GDP median and 38 were at or above it. Forty-seven averaged fewer than 10,000 departures per year. Among the 72 economies with at least one recorded accident, the correlation was negative (rho = -0.817, p < 0.001). This exploratory comparison shows that the direction of the rank correlation is sensitive to the inclusion of zero-accident economies.
-
 ### Higher vs. lower GDP comparison
 
 
@@ -412,6 +387,32 @@ text(positions, rates, labels = sprintf("%.3f", rates), pos = 3)
 ```
 
 Figure 2. Pooled recorded accidents per million departures by GDP group, 2002–2023.
+
+### GDP and accident-rate ranks
+
+```{r gdp-accident-correlation}
+all_ranks <- cor.test(plot_data$mean_usd, plot_data$Accidents_per_million,
+                      method = "spearman", exact = FALSE)
+with_accidents <- subset(plot_data, Accidents > 0)
+accident_ranks <- cor.test(with_accidents$mean_usd, with_accidents$Accidents_per_million,
+                           method = "spearman", exact = FALSE)
+
+no_accident <- plot_data$Accidents == 0
+c(zero_accident_economies = sum(no_accident),
+  below_median = sum(no_accident & plot_data$mean_usd < cutoff),
+  at_or_above_median = sum(no_accident & plot_data$mean_usd >= cutoff),
+  under_10k_departures = sum(no_accident & plot_data$Low_exposure_under_10k))
+
+knitr::kable(data.frame(
+  Sample = c("All economies", "At least one recorded accident"),
+  Economies = c(nrow(plot_data), nrow(with_accidents)),
+  Spearman_rho = round(c(all_ranks$estimate, accident_ranks$estimate), 3),
+  P_value = format.pval(c(all_ranks$p.value, accident_ranks$p.value),
+                        digits = 3, eps = 0.001)
+))
+```
+
+Across all 174 economies, GDP and accident-rate ranks had a weak positive correlation (Spearman rho = 0.231, p = 0.0022). The 102 economies with no recorded accidents shared the lowest accident-rate rank. Of these, 64 were below the full-sample GDP median and 38 were in the higher GDP group. Forty-seven averaged fewer than 10,000 departures per year. Among the 72 economies with at least one recorded accident, the correlation was negative (rho = -0.817, p < 0.001). This exploratory comparison shows that the direction of the rank correlation is sensitive to the inclusion of zero-accident economies.
 
 ## Annual GDP and aviation accident rates
 

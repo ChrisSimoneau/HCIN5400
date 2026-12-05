@@ -15,15 +15,7 @@ options(scipen = 999)
 start_year <- 2002L
 end_year <- 2023L
 
-script_arg <- character(0)
-source_file <- tryCatch(sys.frame(1)$ofile, error = function(e) NULL)
-if (length(script_arg)) {
-  base_dir <- dirname(normalizePath(sub("^--file=", "", script_arg[1])))
-} else if (!is.null(source_file)) {
-  base_dir <- dirname(normalizePath(source_file))
-} else {
-  base_dir <- getwd()
-}
+base_dir <- getwd()
 raw_dir <- file.path(base_dir, "raw")
 output_dir <- file.path(base_dir, "output")
 dir.create(raw_dir, recursive = TRUE, showWarnings = FALSE)
@@ -56,8 +48,14 @@ metadata <- read.csv(file.path(raw_dir, country_member),
                      stringsAsFactors = FALSE, fileEncoding = "UTF-8-BOM")
 stopifnot(all(c("Country Name", "Country Code") %in% names(raw)),
           all(c("Country Code", "Region") %in% names(metadata)))
+header_lines <- readLines(file.path(raw_dir, data_member), n = 3, encoding = "UTF-8")
+last_updated <- gsub('"', "", strsplit(header_lines[3], ",")[[1]][2])
+data_version <- regmatches(data_member, regexpr("v2_[0-9]+", data_member))
+c(file = data_member, version = data_version, last_updated = last_updated)
 
 ```
+
+The World Bank file was version `r data_version`, last updated on `r last_updated`.
 
 I kept individual economies and removed aggregate groups, such as regions and income groups.
 
@@ -92,8 +90,23 @@ if (any(!is.finite(clean$gdp_current_usd) & !is.na(clean$gdp_current_usd))) {
 }
 clean$missing_gdp <- is.na(clean$gdp_current_usd)
 clean$nonpositive_gdp <- !clean$missing_gdp & clean$gdp_current_usd <= 0
+years_available <- tapply(!clean$missing_gdp, clean$country_code, sum)
+coverage <- c(
+  economies = length(years_available),
+  aggregates_removed = nrow(excluded),
+  possible_observations = nrow(clean),
+  available = sum(!clean$missing_gdp),
+  missing = sum(clean$missing_gdp),
+  nonpositive = sum(clean$nonpositive_gdp),
+  all_years = sum(years_available == length(years)),
+  some_years = sum(years_available > 0 & years_available < length(years)),
+  no_years = sum(years_available == 0)
+)
+coverage
 
 ```
+
+The data covered `r coverage[["economies"]]` economies and `r format(coverage[["possible_observations"]], big.mark = ",")` possible observations across `r length(years)` years. GDP was available for `r format(coverage[["available"]], big.mark = ",")` observations (`r sprintf("%.1f", 100 * coverage[["available"]] / coverage[["possible_observations"]])`%), and `r coverage[["missing"]]` were missing. Of the `r coverage[["economies"]]` economies, `r coverage[["all_years"]]` had GDP data for every year, `r coverage[["some_years"]]` had data for part of the period, and `r coverage[["no_years"]]` had no reported GDP for any year. The number of GDP values that were zero or negative was `r coverage[["nonpositive"]]`.
 
 I calculated the summary statistics from the years with GDP data. Missing values were left blank in the exported CSV.
 

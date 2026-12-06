@@ -1,0 +1,287 @@
+---
+title: "GDP and Commercial Aviation Accidents, 2002–2023"
+author: "Dongqi Mo"
+output:
+  html_document:
+    toc: true
+---
+
+## GDP data and descriptive statistics
+
+```{r setup, include=FALSE}
+knitr::opts_chunk$set(echo=TRUE, fig.width=9, fig.height=5)
+options(scipen = 999)
+library(ggplot2)
+```
+
+I used the World Bank GDP data for 2002 to 2023, cleaned in `gdp_report.Rmd`. GDP is measured in current US dollars.
+
+```{r read-gdp-data}
+clean <- read.csv("output/gdp_clean_2002_2023.csv", fileEncoding = "UTF-8")
+stats <- read.csv("output/gdp_statistics_by_country.csv", fileEncoding = "UTF-8")
+```
+
+The data covered 217 economies and 4,774 possible annual records. GDP was available for 4,633 records (97.0%), and 141 were missing. Of the 217 economies, 200 had GDP data for all 22 years, 14 had partial data, and 3 had no reported GDP.
+
+```{r gdp-summary-table}
+knitr::kable(
+  data.frame(
+    Economy = stats$country,
+    Average_GDP = stats$mean_usd / 1e9,
+    Median_GDP = stats$median_usd / 1e9,
+    SD = stats$sd_usd / 1e9,
+    Minimum = stats$min_usd / 1e9,
+    Maximum = stats$max_usd / 1e9,
+    GDP_years = stats$valid_years
+  ),
+  digits = 2,
+  caption = "GDP by economy, 2002 to 2023 (billions of current US dollars)"
+)
+```
+
+## Country-level GDP and aviation accidents
+
+I matched average GDP and aviation data by economy code.
+
+```{r load-data}
+average_gdp <- data.frame(country_code = stats$country_code, mean_usd = stats$mean_usd)
+
+accidents <- read.csv(
+  "https://raw.githubusercontent.com/ChrisSimoneau/HCIN5400/c1dc63208652d0264e16dddd2d9525d455a9dd08/accident_rate_by_country_2002_2023.csv",
+  check.names = FALSE
+)
+```
+
+```{r merge-data}
+combined <- merge(accidents, average_gdp,
+                  by.x = "Country Code", by.y = "country_code",
+                  all.x = TRUE)
+
+# Economies in the accident data with no GDP match
+combined[is.na(combined$mean_usd), c("Country Code", "Country Name")]
+
+country_data <- subset(combined, !is.na(mean_usd))
+```
+
+### Average GDP and aviation accidents for five countries
+
+```{r five-country-gdp}
+five <- subset(combined, `Country Code` %in% c("USA", "RUS", "IDN", "NPL", "CAN"))
+five <- five[order(five$Accidents, decreasing = TRUE), ]
+
+knitr::kable(
+  data.frame(Country = five$`Country Name`,
+             Average_GDP = five$mean_usd / 1e9,
+             Recorded_Accidents = five$Accidents,
+             Accident_Rate = five$Accidents_per_million),
+  digits = c(0, 1, 0, 3),
+  format.args = list(big.mark = ","),
+  col.names = c("Country", "Average annual GDP, 2002–2023 (current US$ billions)",
+                "Recorded accidents, 2002–2023",
+                "Accidents per million departures, 2002–2023")
+)
+```
+
+The five colored dots mark the countries with the most recorded accidents.
+
+```{r plot-gdp-accident-count}
+plot(country_data$mean_usd / 1e9, country_data$Accidents,
+     log = "x", xaxt = "n", pch = 19, col = "grey70",
+     xlab = "Average GDP (current US$ billions, log scale)",
+     ylab = "Total recorded accidents")
+axis(1, at = c(0.1, 1, 10, 100, 1000, 10000),
+     labels = c("0.1", "1", "10", "100", "1,000", "10,000"))
+
+five_colors <- c("#E69F00", "#C51B3A", "#00845F", "#8138A0", "#0057B8")
+points(five$mean_usd / 1e9, five$Accidents, col = five_colors, pch = 19, cex = 1.3)
+legend("topleft", legend = five$`Country Name`, col = five_colors,
+       pch = 19, bty = "n", cex = 0.85)
+```
+
+Figure 1. Average annual GDP and total recorded aviation accidents, 2002–2023.
+
+### Accident rates and flight volume
+
+The United States recorded 34 accidents and Nepal recorded 14. Their accident rates were 0.17 and 21.43 per million departures, respectively.
+
+### Higher vs. lower GDP comparison
+
+I split 174 economies at the median average GDP of about US$41.9 billion. The lower-GDP group had 2.528 recorded accidents per million departures, and the higher-GDP group had 0.347.
+
+```{r compare-gdp-groups}
+cutoff <- median(country_data$mean_usd)
+lower <- subset(country_data, mean_usd < cutoff)
+higher <- subset(country_data, mean_usd >= cutoff)
+
+totals <- data.frame(
+  GDP_group = c("Lower GDP", "Higher GDP"),
+  Economies = c(nrow(lower), nrow(higher)),
+  Accidents = c(sum(lower$Accidents), sum(higher$Accidents)),
+  Departures = c(sum(lower$Departures), sum(higher$Departures))
+)
+# Pooled rate: all accidents in the group divided by all departures in the group
+totals$Accidents_per_million <- round(totals$Accidents / totals$Departures * 1e6, 3)
+knitr::kable(totals)
+```
+
+```{r gdp-group-bar-chart, fig.width=7, fig.height=4.5, dpi=180}
+rates <- totals$Accidents_per_million
+positions <- barplot(
+  rates,
+  names.arg = paste0(totals$GDP_group, "\n", totals$Economies, " economies"),
+  col = c("#A4502A", "#24668B"),
+  border = NA,
+  ylim = c(0, max(rates) * 1.2),
+  las = 1,
+  ylab = "Recorded accidents per million departures",
+  main = "Pooled accident rates by GDP group"
+)
+text(positions, rates, labels = sprintf("%.3f", rates), pos = 3)
+```
+
+Figure 2. Pooled recorded accidents per million departures by GDP group, 2002–2023.
+
+### GDP and accident-rate ranks
+
+```{r gdp-accident-correlation}
+with_accidents <- subset(country_data, Accidents > 0)
+no_accidents <- subset(country_data, Accidents == 0)
+
+all_test <- cor.test(country_data$mean_usd, country_data$Accidents_per_million,
+                     method = "spearman", exact = FALSE)
+accident_test <- cor.test(with_accidents$mean_usd, with_accidents$Accidents_per_million,
+                          method = "spearman", exact = FALSE)
+
+# Economies with zero recorded accidents
+c(zero_accident_economies = nrow(no_accidents),
+  below_median = sum(no_accidents$mean_usd < cutoff),
+  at_or_above_median = sum(no_accidents$mean_usd >= cutoff),
+  under_10k_departures = sum(no_accidents$Low_exposure_under_10k))
+
+p_values <- c(all_test$p.value, accident_test$p.value)
+knitr::kable(data.frame(
+  Sample = c("All economies", "At least one recorded accident"),
+  Economies = c(nrow(country_data), nrow(with_accidents)),
+  Spearman_rho = round(c(all_test$estimate, accident_test$estimate), 3),
+  P_value = ifelse(p_values < 0.001, "<0.001", round(p_values, 4))
+))
+```
+
+GDP and accident-rate ranks had a weak positive correlation across all 174 economies (Spearman rho = 0.231, p = 0.0022). The 102 economies with zero recorded accidents shared the lowest rank. Of these, 64 were below the GDP median, 38 were at or above it, and 47 averaged fewer than 10,000 departures per year. Among the 72 economies with at least one recorded accident, the correlation was negative (rho = -0.817, p < 0.001). Economies with few flights can have zero accidents by chance, so the negative correlation among economies with accidents is more informative.
+
+## Annual GDP and aviation accident rates
+
+I matched annual GDP and aviation records by economy code and year. Country averages mix changes over time, because aviation became safer and GDP grew during 2002–2023. The annual model compares economies within the same year.
+
+```{r annual-merge-data}
+flights <- read.csv("accidents_departures_country_year_2002_2023.csv")
+annual_gdp <- clean[c("country_code", "year", "gdp_current_usd")]
+
+annual <- merge(flights, annual_gdp,
+                by.x = c("Country.Code", "Year"),
+                by.y = c("country_code", "year"),
+                all.x = TRUE)
+
+has_departures <- !is.na(annual$Departures) & annual$Departures > 0
+has_gdp <- !is.na(annual$gdp_current_usd)
+
+model_data <- annual[has_departures & has_gdp, ]
+model_data$log2_gdp <- log2(model_data$gdp_current_usd)
+
+# Recorded accidents in and out of the model
+c(total_accidents = sum(annual$Accidents, na.rm = TRUE),
+  no_departure_data = sum(annual$Accidents[!has_departures], na.rm = TRUE),
+  in_model = sum(model_data$Accidents))
+```
+
+```{r export-regression-data}
+# Save the regression data for the group report
+regression_data <- model_data[c("Country.Name", "Country.Code", "Year", "gdp_current_usd",
+                                "Accidents", "Departures", "Accidents_per_million")]
+write.csv(regression_data, "gdp_annual_regression_data_with_rates.csv", row.names = FALSE)
+```
+
+### Zero-inflated Poisson regression
+
+The model counts accidents in each economy-year, using departures as an offset so that it estimates an accident rate. GDP is on a log2 scale, so the rate ratio describes a doubling of GDP. Most records (3,065 of 3,277) had no recorded accidents, so I used a zero-inflated Poisson (ZIP) model, which allows for extra zeros.
+
+```{r zip-regression}
+fit <- pscl::zeroinfl(
+  Accidents ~ log2_gdp + factor(Year) + offset(log(Departures)) | 1,
+  data = model_data,
+  dist = "poisson"
+)
+
+# Column 1 of the predicted probabilities is the chance of zero accidents
+observed_zeros <- sum(model_data$Accidents == 0)
+expected_zeros <- sum(predict(fit, type = "prob")[, 1])
+```
+
+Records from the same economy are not independent across years, so the 95% confidence interval uses standard errors clustered by economy.
+
+```{r clustered-interval}
+economies <- length(unique(model_data$Country.Code))
+
+# Rate ratio and 95% CI for a doubling of GDP
+rate_ratio_ci <- function(model, term) {
+  cluster_vcov <- sandwich::vcovCL(model, cluster = model_data$Country.Code, type = "HC1")
+  se <- sqrt(cluster_vcov[term, term])
+  t_value <- qt(0.975, df = economies - 1)
+  estimate <- coef(model)[[term]]
+  c(Rate_ratio = exp(estimate),
+    CI_lower = exp(estimate - t_value * se),
+    CI_upper = exp(estimate + t_value * se))
+}
+
+zip_result <- rate_ratio_ci(fit, "count_log2_gdp")
+
+data.frame(
+  Annual_records = nrow(model_data),
+  Economies = economies,
+  Observed_zero_records = observed_zeros,
+  Expected_zero_records = round(expected_zeros, 1),
+  t(round(zip_result, 3))
+)
+```
+
+### Model comparison
+
+To check whether the result depends on the model, I also fitted a standard Poisson and a negative binomial model.
+
+```{r model-comparison}
+count_formula <- Accidents ~ log2_gdp + factor(Year) + offset(log(Departures))
+poisson_fit <- glm(count_formula, family = poisson, data = model_data)
+nb_fit <- MASS::glm.nb(count_formula, data = model_data)
+
+comparison <- data.frame(
+  Model = c("Poisson", "Zero-inflated Poisson", "Negative binomial"),
+  AIC = round(c(AIC(poisson_fit), AIC(fit), AIC(nb_fit)), 1),
+  round(rbind(rate_ratio_ci(poisson_fit, "log2_gdp"),
+              zip_result,
+              rate_ratio_ci(nb_fit, "log2_gdp")), 3),
+  row.names = NULL
+)
+comparison
+```
+
+```{r regression-figure, fig.width=6.5, fig.height=3}
+# Keep the models in the same order as the table, top to bottom
+comparison$Model <- factor(comparison$Model, levels = rev(comparison$Model))
+
+ggplot(comparison, aes(x = Rate_ratio, y = Model)) +
+  geom_vline(xintercept = 1, linetype = "dashed") +
+  geom_errorbar(aes(xmin = CI_lower, xmax = CI_upper), orientation = "y", width = 0.15) +
+  geom_point(size = 3) +
+  labs(x = "Accident rate ratio for a doubling of GDP (95% CI)", y = NULL) +
+  theme_minimal()
+```
+
+Figure 3. Estimated accident rate ratio for a doubling of GDP in three models. The dashed line at 1 means no difference.
+
+### Results
+
+The ZIP model used 3,277 annual records from 173 economies. Of those records, 3,065 had zero observed accidents, and the model predicted about 3,066 zero-accident records. Eighteen recorded accidents were excluded because departure counts were missing. In the same year, an economy with twice the GDP had an estimated accident rate per departure about 24% lower (rate ratio 0.762, 95% CI 0.709 to 0.819).
+
+Negative binomial had the lowest AIC (1,692.9). The estimated rate ratios were similar across models, ranging from 0.762 to 0.777.
+
+These results show an association, not a causal effect. GDP likely reflects other factors, such as regulation, fleet age, and airport infrastructure. The analysis uses recorded accidents, and reporting may differ across economies.

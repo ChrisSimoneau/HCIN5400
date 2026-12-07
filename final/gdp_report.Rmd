@@ -1,0 +1,249 @@
+---
+title: "GDP Data Cleaning and Descriptive Statistics by Country"
+subtitle: "2002–2023 | World Bank GDP (current US$)"
+author: "Dongqi Mo"
+date: "2026-10-06"
+output: html_document
+---
+
+```{r setup, include=FALSE}
+knitr::opts_chunk$set(echo=TRUE, fig.width=9, fig.height=5)
+options(scipen = 999)
+```
+
+```{r cleaning}
+start_year <- 2002L
+end_year <- 2023L
+
+base_dir <- getwd()
+raw_dir <- file.path(base_dir, "raw")
+output_dir <- file.path(base_dir, "output")
+dir.create(raw_dir, recursive = TRUE, showWarnings = FALSE)
+dir.create(output_dir, recursive = TRUE, showWarnings = FALSE)
+
+```
+
+I used World Bank GDP data for 2002–2023. GDP is measured in current US dollars.
+
+```{r download-data}
+url <- "https://api.worldbank.org/v2/en/indicator/NY.GDP.MKTP.CD?downloadformat=csv"
+zip_path <- file.path(raw_dir, "worldbank_gdp.zip")
+if (!file.exists(zip_path)) {
+  download.file(url, zip_path, mode = "wb", method = "libcurl")
+}
+members <- unzip(zip_path, list = TRUE)$Name
+data_member <- grep("^API_.*[.]csv$", members, value = TRUE)
+country_member <- grep("^Metadata_Country_.*[.]csv$", members, value = TRUE)
+stopifnot(length(data_member) == 1L, length(country_member) == 1L)
+unzip(zip_path, files = c(data_member, country_member), exdir = raw_dir)
+
+```
+
+```{r read-data}
+raw <- read.csv(file.path(raw_dir, data_member), skip = 4,
+                check.names = FALSE, na.strings = c("", "NA", ".."),
+                stringsAsFactors = FALSE, fileEncoding = "UTF-8-BOM")
+metadata <- read.csv(file.path(raw_dir, country_member),
+                     check.names = FALSE, na.strings = c("", "NA"),
+                     stringsAsFactors = FALSE, fileEncoding = "UTF-8-BOM")
+stopifnot(all(c("Country Name", "Country Code") %in% names(raw)),
+          all(c("Country Code", "Region") %in% names(metadata)))
+header_lines <- readLines(file.path(raw_dir, data_member), n = 3, encoding = "UTF-8")
+last_updated <- gsub('"', "", strsplit(header_lines[3], ",")[[1]][2])
+data_version <- regmatches(data_member, regexpr("v2_[0-9]+", data_member))
+c(file = data_member, version = data_version, last_updated = last_updated)
+
+```
+
+The World Bank file was version `r data_version`, last updated on `r last_updated`.
+
+I kept individual economies and removed aggregate groups, such as regions and income groups.
+
+```{r select-countries}
+is_economy <- !is.na(metadata$Region) & nzchar(trimws(metadata$Region))
+country_codes <- metadata$`Country Code`[is_economy]
+excluded <- raw[!raw$`Country Code` %in% country_codes,
+                c("Country Name", "Country Code"), drop = FALSE]
+countries <- raw[raw$`Country Code` %in% country_codes, , drop = FALSE]
+years <- as.character(seq.int(start_year, end_year))
+stopifnot(all(years %in% names(countries)))
+
+```
+
+```{r reshape-data}
+clean <- do.call(rbind, lapply(years, function(y) {
+  data.frame(country = countries$`Country Name`,
+             country_code = countries$`Country Code`,
+             year = as.integer(y),
+             gdp_current_usd = suppressWarnings(as.numeric(countries[[y]])),
+             stringsAsFactors = FALSE)
+}))
+clean <- clean[order(clean$country, clean$year), ]
+rownames(clean) <- NULL
+```
+
+```{r check-data}
+duplicate_count <- sum(duplicated(clean[c("country_code", "year")]))
+if (duplicate_count > 0L) stop("Duplicate country-year records found; inspect source.")
+if (any(!is.finite(clean$gdp_current_usd) & !is.na(clean$gdp_current_usd))) {
+  stop("Non-finite GDP values found; inspect source.")
+}
+clean$missing_gdp <- is.na(clean$gdp_current_usd)
+clean$nonpositive_gdp <- !clean$missing_gdp & clean$gdp_current_usd <= 0
+years_available <- tapply(!clean$missing_gdp, clean$country_code, sum)
+coverage <- c(
+  economies = length(years_available),
+  aggregates_removed = nrow(excluded),
+  possible_observations = nrow(clean),
+  available = sum(!clean$missing_gdp),
+  missing = sum(clean$missing_gdp),
+  nonpositive = sum(clean$nonpositive_gdp),
+  all_years = sum(years_available == length(years)),
+  some_years = sum(years_available > 0 & years_available < length(years)),
+  no_years = sum(years_available == 0)
+)
+coverage
+
+```
+
+The data covered `r coverage[["economies"]]` economies and `r format(coverage[["possible_observations"]], big.mark = ",")` possible observations across `r length(years)` years. GDP was available for `r format(coverage[["available"]], big.mark = ",")` observations (`r sprintf("%.1f", 100 * coverage[["available"]] / coverage[["possible_observations"]])`%), and `r coverage[["missing"]]` were missing. Of the `r coverage[["economies"]]` economies, `r coverage[["all_years"]]` had GDP data for every year, `r coverage[["some_years"]]` had data for part of the period, and `r coverage[["no_years"]]` had no reported GDP for any year. The number of GDP values that were zero or negative was `r coverage[["nonpositive"]]`.
+
+I calculated the summary statistics from the years with GDP data. Missing values were left blank in the exported CSV.
+
+```{r calculate-statistics}
+stats <- data.frame()
+
+country_list <- unique(clean$country_code)
+
+for (current_country in country_list) {
+
+  country_data <- clean[clean$country_code == current_country, ]
+  country_name <- country_data$country[1]
+  gdp <- country_data$gdp_current_usd
+
+  count <- sum(!is.na(gdp))
+  missing_count <- sum(is.na(gdp))
+  missing_percentage <- missing_count / length(gdp) * 100
+
+  available_gdp <- gdp[!is.na(gdp)]
+
+  if (count > 0) {
+    mean_gdp <- mean(available_gdp)
+    median_gdp <- median(available_gdp)
+    min_gdp <- min(available_gdp)
+    max_gdp <- max(available_gdp)
+    q1_gdp <- as.numeric(quantile(available_gdp, probs = 0.25))
+    q3_gdp <- as.numeric(quantile(available_gdp, probs = 0.75))
+  } else {
+    mean_gdp <- NA_real_
+    median_gdp <- NA_real_
+    min_gdp <- NA_real_
+    max_gdp <- NA_real_
+    q1_gdp <- NA_real_
+    q3_gdp <- NA_real_
+  }
+
+  if (count >= 2) {
+    sd_gdp <- sd(available_gdp)
+  } else {
+    sd_gdp <- NA_real_
+  }
+
+  country_result <- data.frame(
+    country = country_name,
+    country_code = current_country,
+    start_year = start_year,
+    end_year = end_year,
+    valid_years = count,
+    missing_years = missing_count,
+    missing_percent = missing_percentage,
+    mean_usd = mean_gdp,
+    median_usd = median_gdp,
+    sd_usd = sd_gdp,
+    min_usd = min_gdp,
+    q1_usd = q1_gdp,
+    q3_usd = q3_gdp,
+    max_usd = max_gdp
+  )
+
+  stats <- rbind(stats, country_result)
+}
+
+stats <- stats[order(stats$country), ]
+rownames(stats) <- NULL
+
+expected_years <- end_year - start_year + 1
+stopifnot(all(stats$valid_years + stats$missing_years == expected_years))
+
+```
+
+```{r save-results}
+write.csv(clean, file.path(output_dir, "gdp_clean_2002_2023.csv"),
+          row.names = FALSE, na = "", fileEncoding = "UTF-8")
+write.csv(stats, file.path(output_dir, "gdp_statistics_by_country.csv"),
+          row.names = FALSE, na = "", fileEncoding = "UTF-8")
+write.csv(excluded, file.path(output_dir, "excluded_aggregates.csv"),
+          row.names = FALSE, fileEncoding = "UTF-8")
+write.csv(clean[clean$missing_gdp | clean$nonpositive_gdp, ],
+          file.path(output_dir, "data_quality_review.csv"),
+          row.names = FALSE, na = "", fileEncoding = "UTF-8")
+
+```
+
+Each row shows one economy. The year columns show annual GDP, and Count shows how many years had GDP data.
+
+```{r combined-table, echo=TRUE, results="asis"}
+gdp_table <- data.frame(
+  Country = stats$country,
+  Code = stats$country_code,
+  stringsAsFactors = FALSE
+)
+
+for (current_year in start_year:end_year) {
+  year_data <- clean[clean$year == current_year, ]
+
+  country_position <- match(gdp_table$Code, year_data$country_code)
+  gdp_table[[as.character(current_year)]] <-
+    year_data$gdp_current_usd[country_position]
+}
+
+gdp_table$Mean <- stats$mean_usd
+gdp_table$Median <- stats$median_usd
+gdp_table[["Standard deviation"]] <- stats$sd_usd
+gdp_table$Min <- stats$min_usd
+gdp_table$Max <- stats$max_usd
+gdp_table$Count <- stats$valid_years
+gdp_table[["Missing years"]] <- stats$missing_years
+
+export_table <- gdp_table
+for (column_name in names(export_table)) {
+  if (is.numeric(export_table[[column_name]])) {
+    values <- export_table[[column_name]]
+    decimal_places <- if (column_name %in% c("Count", "Missing years")) 0 else 2
+    export_table[[column_name]] <- ifelse(
+      is.na(values), "",
+      formatC(values, format = "f", digits = decimal_places)
+    )
+  }
+}
+write.csv(export_table,
+          file.path(output_dir, "gdp_annual_and_statistics_by_country.csv"),
+          row.names = FALSE, na = "", fileEncoding = "UTF-8")
+
+display_table <- gdp_table
+money_columns <- c(as.character(start_year:end_year), "Mean", "Median",
+                   "Standard deviation", "Min", "Max")
+for (column_name in money_columns) {
+  values <- gdp_table[[column_name]]
+  display_table[[column_name]] <- ifelse(
+    is.na(values), "NA",
+    formatC(values, format = "f", digits = 2, big.mark = ",")
+  )
+}
+
+cat('<div style="overflow-x: auto;">')
+print(knitr::kable(display_table, format = "html", row.names = FALSE,
+                   caption = "Annual Total GDP and Country-Level Statistics (Current US$), 2002-2023",
+                   table.attr = 'style="white-space: nowrap;"'))
+cat('</div>')
+```

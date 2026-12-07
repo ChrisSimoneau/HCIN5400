@@ -41,7 +41,7 @@ knitr::kable(
 
 ## Country-level GDP and aviation accidents
 
-I matched average GDP and aviation data by economy code.
+I matched average GDP and aviation data by economy code. As in the group paper's accident-rate ranking, I kept economies that averaged at least 10,000 departures per year. With very few flights, a single accident can give an economy an extreme rate.
 
 ```{r load-data}
 average_gdp <- data.frame(country_code = stats$country_code, mean_usd = stats$mean_usd)
@@ -60,7 +60,9 @@ combined <- merge(accidents, average_gdp,
 # Economies in the accident data with no GDP match
 combined[is.na(combined$mean_usd), c("Country Code", "Country Name")]
 
-country_data <- subset(combined, !is.na(mean_usd))
+# Keep economies with GDP and at least 10,000 departures per year on average
+country_data <- subset(combined, !is.na(mean_usd) & !Low_exposure_under_10k)
+c(with_gdp = sum(!is.na(combined$mean_usd)), at_least_10k_departures = nrow(country_data))
 ```
 
 ### Average GDP and aviation accidents for five countries
@@ -106,10 +108,11 @@ The United States recorded 34 accidents and Nepal recorded 14. Their accident ra
 
 ### Higher vs. lower GDP comparison
 
-I split 174 economies at the median average GDP of about US$41.9 billion. The lower-GDP group had 2.528 recorded accidents per million departures, and the higher-GDP group had 0.347.
+I split the 114 economies at the median average GDP of about US$133.8 billion. The lower-GDP group had 1.735 recorded accidents per million departures, and the higher-GDP group had 0.312.
 
 ```{r compare-gdp-groups}
 cutoff <- median(country_data$mean_usd)
+cutoff / 1e9  # median average GDP, US$ billions
 lower <- subset(country_data, mean_usd < cutoff)
 higher <- subset(country_data, mean_usd >= cutoff)
 
@@ -155,8 +158,7 @@ accident_test <- cor.test(with_accidents$mean_usd, with_accidents$Accidents_per_
 # Economies with zero recorded accidents
 c(zero_accident_economies = nrow(no_accidents),
   below_median = sum(no_accidents$mean_usd < cutoff),
-  at_or_above_median = sum(no_accidents$mean_usd >= cutoff),
-  under_10k_departures = sum(no_accidents$Low_exposure_under_10k))
+  at_or_above_median = sum(no_accidents$mean_usd >= cutoff))
 
 p_values <- c(all_test$p.value, accident_test$p.value)
 knitr::kable(data.frame(
@@ -167,7 +169,7 @@ knitr::kable(data.frame(
 ))
 ```
 
-GDP and accident-rate ranks had a weak positive correlation across all 174 economies (Spearman rho = 0.231, p = 0.0022). The 102 economies with zero recorded accidents shared the lowest rank. Of these, 64 were below the GDP median, 38 were at or above it, and 47 averaged fewer than 10,000 departures per year. Among the 72 economies with at least one recorded accident, the correlation was negative (rho = -0.817, p < 0.001). Economies with few flights can have zero accidents by chance, so the negative correlation among economies with accidents is more informative.
+Across all 114 economies, GDP and accident-rate ranks were not clearly correlated (Spearman rho = 0.083, p = 0.38). The 55 economies with zero recorded accidents shared the lowest rank. Of these, 34 were below the GDP median and 21 were at or above it. Among the 59 economies with at least one recorded accident, the correlation was negative (rho = -0.762, p < 0.001).
 
 ## Annual GDP and aviation accident rates
 
@@ -184,13 +186,15 @@ annual <- merge(flights, annual_gdp,
 
 has_departures <- !is.na(annual$Departures) & annual$Departures > 0
 has_gdp <- !is.na(annual$gdp_current_usd)
+in_sample <- annual$Country.Code %in% country_data$`Country Code`
 
-model_data <- annual[has_departures & has_gdp, ]
+model_data <- annual[has_departures & has_gdp & in_sample, ]
 model_data$log2_gdp <- log2(model_data$gdp_current_usd)
 
 # Recorded accidents in and out of the model
 c(total_accidents = sum(annual$Accidents, na.rm = TRUE),
-  no_departure_data = sum(annual$Accidents[!has_departures], na.rm = TRUE),
+  outside_sample = sum(annual$Accidents[!in_sample], na.rm = TRUE),
+  no_departure_data = sum(annual$Accidents[in_sample & !has_departures], na.rm = TRUE),
   in_model = sum(model_data$Accidents))
 ```
 
@@ -203,7 +207,7 @@ write.csv(regression_data, "gdp_annual_regression_data_with_rates.csv", row.name
 
 ### Zero-inflated Poisson regression
 
-The model counts accidents in each economy-year, using departures as an offset so that it estimates an accident rate. GDP is on a log2 scale, so the rate ratio describes a doubling of GDP. Most records (3,065 of 3,277) had no recorded accidents, so I used a zero-inflated Poisson (ZIP) model, which allows for extra zeros.
+The model counts accidents in each economy-year, using departures as an offset so that it estimates an accident rate. GDP is on a log2 scale, so the rate ratio describes a doubling of GDP. Most records (2,161 of 2,352) had no recorded accidents, so I used a zero-inflated Poisson (ZIP) model, which allows for extra zeros.
 
 ```{r zip-regression}
 fit <- pscl::zeroinfl(
@@ -280,8 +284,6 @@ Figure 3. Estimated accident rate ratio for a doubling of GDP in three models. T
 
 ### Results
 
-The ZIP model used 3,277 annual records from 173 economies. Of those records, 3,065 had zero observed accidents, and the model predicted about 3,066 zero-accident records. Eighteen recorded accidents were excluded because departure counts were missing. In the same year, an economy with twice the GDP had an estimated accident rate per departure about 24% lower (rate ratio 0.762, 95% CI 0.709 to 0.819).
+The ZIP model used 2,352 annual records from 114 economies. Of those records, 2,161 had zero observed accidents, and the model predicted about 2,161 zero-accident records. Of the 283 recorded accidents in the annual data, 244 were in the model, 36 were in economies outside the sample, and 3 were in years without departure data. In the same year, an economy with twice the GDP had an estimated accident rate per departure about 24% lower (rate ratio 0.760, 95% CI 0.692 to 0.835).
 
-Negative binomial had the lowest AIC (1,692.9). The estimated rate ratios were similar across models, ranging from 0.762 to 0.777.
-
-These results show an association, not a causal effect. GDP likely reflects other factors, such as regulation, fleet age, and airport infrastructure. The analysis uses recorded accidents, and reporting may differ across economies.
+Negative binomial had the lowest AIC (1,478.6). I kept ZIP as the main model because it directly allows for the many economy-years with no recorded accidents. The estimated rate ratios were similar across models, ranging from 0.760 to 0.779.
